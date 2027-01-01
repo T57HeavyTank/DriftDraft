@@ -31,7 +31,10 @@ def _get_slug_to_name() -> dict[str, str]:
     return _slug_to_name_cache
 
 
-_CHAMP_ROW_MARKER = re.compile(r"\d+\.\d+:1")  # formato "3.22:1 KDA", usato per individuare le righe campione
+# Formato "3.22:1 KDA", usato per individuare le righe campione. Dal collaudo
+# del 2027-01-01 le pagine italiane scrivono "3,22:1", con la virgola: senza
+# accettarla ogni giocatore tornava con zero campioni. Si accettano entrambe.
+_CHAMP_ROW_MARKER = re.compile(r"\d+[.,]\d+:1")
 
 
 def _normalize_summoner(name: str) -> str:
@@ -115,7 +118,7 @@ _EXTRACT_JS = """
   );
   return cols.map(col => {
     const rows = Array.from(col.querySelectorAll('li')).filter(li =>
-      /\\d+\\.\\d+:1/.test(li.textContent)
+      /\\d+[.,]\\d+:1/.test(li.textContent)
     );
     // Blocchi corsia: un <svg> con almeno un path pieno e, nella riga che
     // lo contiene, uno <span> "NN%". La firma la riconosce Python (vedi

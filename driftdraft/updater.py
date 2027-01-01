@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,41 @@ def _versione(testo: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", testo or ""))
 
 
+def _contesto_ssl() -> ssl.SSLContext:
+    """Verifica dei certificati completa, ma senza quelli SCADUTI di Windows.
+
+    Trovato dal collaudo il 2027-01-01: GitHub e' passato ai certificati Let's
+    Encrypt. Python carica tutto l'archivio di Windows, comprese le copie
+    intermedie scadute che Windows conserva (qui "ISRG Root X2", scaduta il
+    2025-09-15), e OpenSSL le preferisce a quelle valide mandate dal server:
+    il controllo falliva con "certificate has expired" pur essendo GitHub in
+    regola. Un certificato scaduto non puo' convalidare niente, quindi
+    toglierlo non indebolisce la verifica, che resta attiva.
+    """
+    base = ssl.create_default_context()
+    if sys.platform != "win32":
+        return base
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.verify_flags = base.verify_flags
+    caricati = 0
+    for archivio in ("CA", "ROOT"):
+        for der, formato, usi in ssl.enum_certificates(archivio):
+            if formato != "x509_asn" or not (usi is True or ssl.Purpose.SERVER_AUTH.oid in usi):
+                continue
+            try:
+                # Un contesto usa e getta, solo per leggere la scadenza.
+                lettore = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                lettore.load_verify_locations(cadata=der)
+                dati = lettore.get_ca_certs()
+                if dati and ssl.cert_time_to_seconds(dati[0]["notAfter"]) < time.time():
+                    continue
+                ctx.load_verify_locations(cadata=der)
+                caricati += 1
+            except (ssl.SSLError, ValueError):
+                continue  # certificato illeggibile: lo salta anche Python
+    return ctx if caricati else base
+
+
 def can_install() -> bool:
     return bool(getattr(sys, "frozen", False))
 
@@ -69,7 +105,7 @@ def check() -> dict:
     risposta = {"current": VERSION, "canInstall": can_install()}
     try:
         req = urllib.request.Request(LATEST_URL, headers=_HEADERS)
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=15, context=_contesto_ssl()) as r:
             rel = json.loads(r.read().decode("utf-8"))
     except Exception as e:
         return {**risposta, "error": f"Non riesco a contattare GitHub: {e}"}
@@ -155,7 +191,7 @@ def _scarica(asset: dict) -> Path:
     hash_ = hashlib.sha256()
     fatti = 0
     req = urllib.request.Request(asset["url"], headers={"User-Agent": _HEADERS["User-Agent"]})
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+    with urllib.request.urlopen(req, timeout=60, context=_contesto_ssl()) as r, open(dest, "wb") as f:
         while True:
             blocco = r.read(1024 * 1024)
             if not blocco:
